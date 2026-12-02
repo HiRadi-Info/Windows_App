@@ -87,7 +87,7 @@ namespace _1620kHz_Windows_App
         private Label _loadingOverlay = null!;
 
         // バージョン
-        private const string VERSION = "0.4.3+--WebViewNative";
+        private const string VERSION = "0.5.0+--WebViewNative";
         private const string PAGE_URL = "https://highwayradio.f5.si/";
 
         private static string NumericVersion

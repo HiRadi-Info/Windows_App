@@ -10,7 +10,7 @@ namespace _1620kHz_Windows_App
 {
     public class VersionForm : Form
     {
-        private const string API_URL = "https://highwayradio.cloudfree.jp/api/web-app/version";
+        private const string API_URL = "https://highwayradio.f5.si/api/web-app/version";
         private const string DOWNLOAD_BASE =
             "https://github.com/sagashi0120/1620kHz_Windows_App/releases/download";
 
