@@ -16,7 +16,7 @@
 | バージョン確認・自動更新 | サイトから最新版を確認し、そのまま更新して再起動 |
 | ライト/ダークモード追従 | Windows の設定に合わせて配色を変更 |
 | User-Agent の付加 | `HighwayRadioApp/x.x.x` を付加し、サーバー側でアプリからのアクセスを判別可能 |
-| 単一インスタンス | 二重起動すると既存のウィンドウを前面に表示 |
+| 単一インスタンス | 二重起動すると既存のウィンドウを前面に表示（待機なしで即復帰） |
 | ページ内ショートカット | `Alt + ←` / `Alt + →` / `F5` |
 
 ## 動作環境
@@ -147,6 +147,8 @@ bin\Release\net10.0-windows\win-x64\publish\
 
 > `WebView2Loader.dll`（WebView2 がランタイムを探すためのネイティブ DLL）は、csproj の `IncludeNativeLibrariesForSelfExtract` によって exe に同梱されます。
 > この設定を外すと publish フォルダに併置されるだけになり、exe 単体で配布した環境で `WebView2Loader.dll` が見つからず起動に失敗します。
+>
+> また、起動時の JIT コンパイルを減らすため `PublishReadyToRun` を有効にしています（publish 時のみ）。起動が少し速くなります。
 
 ### リリース
 

@@ -1,3 +1,4 @@
+using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using Microsoft.Win32;
 using System;
@@ -17,95 +18,13 @@ namespace _1620kHz_Windows_App
     public partial class Form1 : Form
     {
         private readonly WebView2 webView = new();
+        private readonly SingleInstance _instance;
+        private readonly Task<CoreWebView2Environment>? _environmentTask;
         private NotifyIcon? trayIcon;
         private ContextMenuStrip? trayMenu;
 
-        // ---- 単一インスタンス制御 ----
-        private static readonly Mutex InstanceMutex;
-        private static readonly bool IsFirstInstance;
-        private static EventWaitHandle? ShowEvent;
-        private static EventWaitHandle? UpdateExitEvent;
-
-        private const string MutexName = @"Local\1620kHz_Windows_App_Mutex";
-        private const string ShowEventName = @"Local\1620kHz_Windows_App_ShowEvent";
-        private const string UpdateExitEventName = @"Local\1620kHz_Windows_App_UpdateExit";
-
-        static Form1()
-        {
-            // Shift-JIS (CP932) を .NET Core で使えるようにする（バッチ書き出し用）
-            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-
-            // Mutex 取得（更新直後のクリーンアップラグ対策で最大 3 秒リトライ）
-            InstanceMutex = new Mutex(false, MutexName);
-
-            bool acquired = false;
-
-            for (int i = 0; i < 30; i++)
-            {
-                try
-                {
-                    if (InstanceMutex.WaitOne(100, false))
-                    {
-                        acquired = true;
-                        break;
-                    }
-                }
-                catch (AbandonedMutexException)
-                {
-                    // 前回プロセスが異常終了 → 自分がオーナーになる
-                    acquired = true;
-                    break;
-                }
-            }
-
-            IsFirstInstance = acquired;
-
-            if (IsFirstInstance)
-            {
-                ShowEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
-                UpdateExitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, UpdateExitEventName);
-            }
-            else
-            {
-                // 既存インスタンスへ「表示して」とシグナル
-                SignalEventWithRetry(ShowEventName);
-            }
-        }
-
-        private static void SignalEventWithRetry(string eventName)
-        {
-            for (int i = 0; i < 10; i++)
-            {
-                try
-                {
-                    using var ev = EventWaitHandle.OpenExisting(eventName);
-                    ev.Set();
-                    return;
-                }
-                catch (WaitHandleCannotBeOpenedException)
-                {
-                    Thread.Sleep(50);
-                }
-                catch
-                {
-                    return;
-                }
-            }
-        }
-
         // ---- デバッグログ ----
-        private static readonly string LogPath =
-            Path.Combine(Path.GetTempPath(), "1620khz_debug.log");
-
-        private static void Log(string msg)
-        {
-            try
-            {
-                File.AppendAllText(LogPath,
-                    $"[{DateTime.Now:HH:mm:ss.fff}] {msg}\r\n");
-            }
-            catch { }
-        }
+        private static void Log(string msg) => AppLog.Write(msg);
 
         // ---- DWM ----
         [DllImport("dwmapi.dll")]
@@ -127,6 +46,18 @@ namespace _1620kHz_Windows_App
         [DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        [DllImport("user32.dll")]
+        private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
+
         private const int WM_HOTKEY = 0x0312;
         private const int HOTKEY_ID = 0x0001;
 
@@ -136,7 +67,7 @@ namespace _1620kHz_Windows_App
         private const uint MOD_WIN = 0x0008;
         private const uint MOD_NOREPEAT = 0x4000;
 
-        private const int SW_RESTORE = 9;
+        private const int SW_SHOW = 5;
 
         private const uint HOTKEY_MODIFIERS = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
         private const uint HOTKEY_VK = 0x48; // 'H'
@@ -146,7 +77,6 @@ namespace _1620kHz_Windows_App
         private bool _hotkeyRegistered = false;
         private bool _userWantsShortcut = false;
         private volatile bool _realExit = false;
-        private readonly bool _isSecondInstance;
 
         // デバウンス用
         private DateTime _lastActivateUtc = DateTime.MinValue;
@@ -157,7 +87,7 @@ namespace _1620kHz_Windows_App
         private Label _loadingOverlay = null!;
 
         // バージョン
-        private const string VERSION = "0.4.2+--WebViewNative";
+        private const string VERSION = "0.4.3+--WebViewNative";
         private const string PAGE_URL = "https://highwayradio.f5.si/";
 
         private static string NumericVersion
@@ -314,27 +244,18 @@ namespace _1620kHz_Windows_App
             }
         }
 
-        public Form1()
+        internal Form1(SingleInstance instance, Task<CoreWebView2Environment>? environmentTask)
         {
+            _instance = instance;
+            _environmentTask = environmentTask;
+
             _settings = LoadSettings();
             _userWantsShortcut = _settings.ShortcutEnabled;
 
             InitializeComponent();
 
-            // === 2つ目のインスタンス：既存を起こして即終了 ===
-            if (!IsFirstInstance)
-            {
-                _isSecondInstance = true;
-                _realExit = true;
-                Environment.Exit(0);
-                return; // 到達しない
-            }
-
-            try { File.WriteAllText(LogPath, ""); } catch { }
-
-            Log("=== App Start ===");
+            Log("Form1 constructed");
             Log("Version: " + VERSION);
-            Log("ProcessPath: " + (Environment.ProcessPath ?? "(null)"));
             Log($"Settings: shortcut={_settings.ShortcutEnabled}, autoStart={IsAutoStartEnabled()}, path={SettingsPath}");
 
             // 自動起動が有効なまま exe が移動していたら登録パスを更新
@@ -391,20 +312,31 @@ namespace _1620kHz_Windows_App
                 }
             };
 
-            SetupTrayIcon();
+            // トレイアイコンはウィンドウ表示後に作る。起動時のフォーム生成を
+            // 少しでも軽くするため（常駐機能自体は従来どおり）。
+            Shown += (_, _) =>
+            {
+                if (IsDisposed || _realExit)
+                    return;
+
+                BeginInvoke(new Action(() =>
+                {
+                    if (!IsDisposed && !_realExit)
+                        SetupTrayIcon();
+                }));
+            };
 
             Load += async (_, _) =>
             {
+                Log("Load event");
                 StartBackgroundListeners();
 
                 try
                 {
-                    var userDataFolder = Path.Combine(
-                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                        "1620kHz_Windows_App");
-
-                    var env = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(
-                        null, userDataFolder);
+                    var env = _environmentTask != null
+                        ? await _environmentTask
+                        : await CoreWebView2Environment.CreateAsync(
+                            null, SettingsDir);
 
                     await webView.EnsureCoreWebView2Async(env);
                     Log("WebView2 initialized");
@@ -624,17 +556,6 @@ namespace _1620kHz_Windows_App
             };
         }
 
-        protected override void SetVisibleCore(bool value)
-        {
-            if (_isSecondInstance)
-            {
-                base.SetVisibleCore(false);
-                return;
-            }
-
-            base.SetVisibleCore(value);
-        }
-
         // ---- バックグラウンドリスナー ----
         private void StartBackgroundListeners()
         {
@@ -644,15 +565,17 @@ namespace _1620kHz_Windows_App
             {
                 Log("BackgroundListeners started");
 
-                var handles = new WaitHandle[] { ShowEvent!, UpdateExitEvent! };
-
                 while (!_realExit)
                 {
-                    int idx;
-
                     try
                     {
-                        idx = WaitHandle.WaitAny(handles, 500);
+                        // 二重起動された場合は、このイベントで即座に起こされる。
+                        if (!_instance.ShowEvent.WaitOne(500))
+                            continue;
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        break;
                     }
                     catch
                     {
@@ -661,37 +584,18 @@ namespace _1620kHz_Windows_App
 
                     if (_realExit) break;
 
-                    if (idx == 0)
-                    {
-                        Log("ShowEvent signaled");
+                    Log("ShowEvent signaled");
 
-                        try
-                        {
-                            BeginInvoke(new Action(ActivateFromHotkey));
-                        }
-                        catch (InvalidOperationException)
-                        {
-                            break;
-                        }
-                        catch
-                        {
-                        }
+                    try
+                    {
+                        BeginInvoke(new Action(ActivateFromHotkey));
                     }
-                    else if (idx == 1)
+                    catch (InvalidOperationException)
                     {
-                        Log("UpdateExitEvent signaled");
-
-                        try
-                        {
-                            BeginInvoke(new Action(() =>
-                            {
-                                _realExit = true;
-                                Close();
-                            }));
-                        }
-                        catch { }
-
                         break;
+                    }
+                    catch
+                    {
                     }
                 }
 
@@ -775,7 +679,9 @@ start "" "%CUR_EXE%"
 del "%~f0"
 """;
 
-                // 日本語パス対応で CP932 として書き出す
+                // 日本語パス対応で CP932 として書き出す。
+                // コードページプロバイダーは更新時だけ読み込む（起動時は不要）。
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
                 File.WriteAllText(batPath, bat, Encoding.GetEncoding(932));
 
                 Process.Start(new ProcessStartInfo
@@ -849,26 +755,36 @@ del "%~f0"
 
         private void SetupTrayIcon()
         {
-            trayMenu = new ContextMenuStrip();
+            if (trayIcon != null)
+                return;
 
-            trayMenu.Items.Add("開く(&O)", null, (_, _) => ActivateFromHotkey());
-            trayMenu.Items.Add(new ToolStripSeparator());
-
-            trayMenu.Items.Add("終了(&X)", null, (_, _) =>
+            try
             {
-                _realExit = true;
-                Close();
-            });
+                trayMenu = new ContextMenuStrip();
 
-            trayIcon = new NotifyIcon
+                trayMenu.Items.Add("開く(&O)", null, (_, _) => ActivateFromHotkey());
+                trayMenu.Items.Add(new ToolStripSeparator());
+
+                trayMenu.Items.Add("終了(&X)", null, (_, _) =>
+                {
+                    _realExit = true;
+                    Close();
+                });
+
+                trayIcon = new NotifyIcon
+                {
+                    Icon = Icon ?? SystemIcons.Application,
+                    Text = "ハイウェイラジオ 情報まとめ",
+                    Visible = true,
+                    ContextMenuStrip = trayMenu
+                };
+
+                trayIcon.DoubleClick += (_, _) => ActivateFromHotkey();
+            }
+            catch (Exception ex)
             {
-                Icon = Icon ?? SystemIcons.Application,
-                Text = "ハイウェイラジオ 情報まとめ",
-                Visible = true,
-                ContextMenuStrip = trayMenu
-            };
-
-            trayIcon.DoubleClick += (_, _) => ActivateFromHotkey();
+                Log("SetupTrayIcon EXCEPTION: " + ex);
+            }
         }
 
         private async Task ApplyAppStateAsync()
@@ -980,12 +896,6 @@ del "%~f0"
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (_isSecondInstance)
-            {
-                base.OnFormClosing(e);
-                return;
-            }
-
 #if DEBUG
             if (!_realExit)
             {
@@ -1002,7 +912,7 @@ del "%~f0"
             }
 #endif
 
-            if (!_realExit && e.CloseReason == CloseReason.UserClosing)
+            if (!_realExit && e.CloseReason == CloseReason.UserClosing && trayIcon != null)
             {
                 // ★ 静かにトレイへ
                 // ※ ShowInTaskbar を動的に変えない（ハンドル再作成/白窓対策）
@@ -1021,22 +931,7 @@ del "%~f0"
 
             DisposeWebViewSafely();
 
-            try
-            {
-                ShowEvent?.Dispose();
-                ShowEvent = null;
-            }
-            catch { }
-
-            try
-            {
-                UpdateExitEvent?.Dispose();
-                UpdateExitEvent = null;
-            }
-            catch { }
-
-            try { InstanceMutex.ReleaseMutex(); } catch { }
-
+            // ミューテックス／イベントは Program 側が所有している。
             base.OnFormClosing(e);
         }
 
@@ -1076,10 +971,42 @@ del "%~f0"
 
             // ※ ShowInTaskbar = true; はしない（ハンドル再作成/白窓対策）
 
-            if (Form.ActiveForm != this)
+            if (GetForegroundWindow() != Handle)
+                ForceForegroundWindow();
+        }
+
+        /// <summary>
+        /// 二重起動やホットキーから、確実にこのウィンドウを前面へ出す。
+        /// 前面ウィンドウのスレッドへ一時的に入力キューを接続することで、
+        /// Windows の前面ロック（SetForegroundWindow の制限）を回避する。
+        /// </summary>
+        private void ForceForegroundWindow()
+        {
+            IntPtr foreground = GetForegroundWindow();
+            uint foregroundThread = GetWindowThreadProcessId(foreground, out _);
+            uint currentThread = GetCurrentThreadId();
+            bool attached = false;
+
+            try
             {
-                Activate();
+                if (foregroundThread != 0 && foregroundThread != currentThread)
+                    attached = AttachThreadInput(currentThread, foregroundThread, true);
+
+                ShowWindow(Handle, SW_SHOW);
                 SetForegroundWindow(Handle);
+                Activate();
+            }
+            catch (Exception ex)
+            {
+                Log("ForceForegroundWindow EXCEPTION: " + ex);
+            }
+            finally
+            {
+                if (attached)
+                {
+                    try { AttachThreadInput(currentThread, foregroundThread, false); }
+                    catch { }
+                }
             }
         }
 
