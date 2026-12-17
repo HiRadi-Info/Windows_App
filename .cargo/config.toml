@@ -1,0 +1,3 @@
+# 単一 exe 配布で Visual C++ ランタイムの別途インストールを不要にする。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

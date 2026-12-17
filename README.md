@@ -1,6 +1,8 @@
-# 1620kHz Windows App
+# 1620kHz Windows App（Rust 版）
 
 [ハイウェイラジオ 情報まとめ](https://highwayradio.cloudfree.jp/) を Windows のデスクトップアプリとして使うためのラッパーアプリです。WebView2 でサイトを表示し、ブラウザだけでは実現できない機能を追加しています。
+
+このリポジトリは、従来の C# / WinForms 実装を **Rust の Windows ネイティブ実装**へ移植したものです。.NET は不要で、配布物は exe 単体です。旧 C# 版は Git 履歴（タグ `0.5.0`）に残っています。
 
 - ダウンロード: [Releases](https://github.com/sagashi0120/1620kHz_Windows_App/releases)
 - 不具合報告・要望: [Issues](https://github.com/sagashi0120/1620kHz_Windows_App/issues)
@@ -14,7 +16,7 @@
 | Windows 起動時の自動起動 | サイトの「設定」から ON/OFF |
 | 設定の保存 | ショートカットキーの設定を次回起動時にも引き継ぎ |
 | バージョン確認・自動更新 | サイトから最新版を確認し、そのまま更新して再起動 |
-| ライト/ダークモード追従 | Windows の設定に合わせて配色を変更 |
+| ライト/ダークモード追従 | ダイアログの配色を Windows の設定に合わせて変更 |
 | User-Agent の付加 | `HighwayRadioApp/x.x.x` を付加し、サーバー側でアプリからのアクセスを判別可能 |
 | 単一インスタンス | 二重起動すると既存のウィンドウを前面に表示（待機なしで即復帰） |
 | ページ内ショートカット | `Alt + ←` / `Alt + →` / `F5` |
@@ -24,8 +26,8 @@
 | 項目 | 要件 |
 |---|---|
 | OS | Windows 10 バージョン 1709 以降 / Windows 11 |
-| CPU | 64bit (x64)。32bit 版は配布していません |
-| .NET | インストール不要（.NET 10 を同梱した自己完結型の単一 exe） |
+| CPU | 64bit (x64) |
+| .NET | インストール不要 |
 | その他 | Microsoft Edge WebView2 Runtime |
 
 > **補足**
@@ -35,7 +37,7 @@
 
 ### 動作しない環境
 
-- **Windows 7 / 8 / 8.1** — .NET 10 と WebView2 のどちらも対応していません（[Windows 7 について](#windows-7-について)）。
+- **Windows 7 / 8 / 8.1** — WebView2 Runtime が対応していません。
 - **32bit Windows** — 配布している exe が x64 のみです。
 - **Windows 10 1703 以前** — WebView2 が対応していません。
 - **Windows Server Core** — WebView2 には Desktop Experience が必要です。
@@ -48,7 +50,7 @@
 2. 書き込み可能な任意のフォルダに置く（デスクトップなど）
 3. ダブルクリックで起動
 
-インストーラーはありません。exe 単体で動作します（.NET 10 と `WebView2Loader.dll` を同梱）。
+インストーラーはありません。WebView2 のローダーは exe に静的リンクされているため、exe 単体で動作します。
 
 > 自動更新は exe を直接置き換えるため、`C:\Program Files` など書き込み権限のない場所に置くと更新に失敗します。
 
@@ -98,10 +100,12 @@
 | WebView2 のユーザーデータ（キャッシュ等） | `%LOCALAPPDATA%\1620kHz_Windows_App` |
 | デバッグログ | `%TEMP%\1620khz_debug.log`（起動のたびに上書き） |
 
+C# 版と同じパス・JSON 形式（`{"shortcutEnabled": true}`）を使うため、既存の設定をそのまま引き継げます。
+
 ## アンインストール
 
 1. タスクトレイアイコンを右クリック → 「終了」
-2. 解凍したフォルダ（exe）を削除
+2. exe を削除
 3. ユーザーデータが不要なら `%LOCALAPPDATA%\1620kHz_Windows_App` を削除
 4. 「Windows 起動時に自動起動」を ON にしていた場合は、レジストリの登録を削除
 
@@ -124,42 +128,61 @@
 
 ### 必要なもの
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/download)
+- [Rust](https://rustup.rs/) 1.85 以降（stable / `x86_64-pc-windows-msvc`）
+- Visual Studio Build Tools の「C++ によるデスクトップ開発」と Windows SDK（MSVC リンカー用）
 - リリース作業を行う場合: `git` / [GitHub CLI (`gh`)](https://cli.github.com/)（認証済みであること）
 
 ### ビルド
 
 ```powershell
-dotnet build -c Release
-```
-
-### 配布用パッケージ作成
-
-```powershell
-dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true
+cargo test
+cargo build --release
 ```
 
 出力先：
 
 ```
-bin\Release\net10.0-windows\win-x64\publish\
+target\release\1620kHz-Windows-App.exe
 ```
 
-> `WebView2Loader.dll`（WebView2 がランタイムを探すためのネイティブ DLL）は、csproj の `IncludeNativeLibrariesForSelfExtract` によって exe に同梱されます。
-> この設定を外すと publish フォルダに併置されるだけになり、exe 単体で配布した環境で `WebView2Loader.dll` が見つからず起動に失敗します。
->
-> また、起動時の JIT コンパイルを減らすため `PublishReadyToRun` を有効にしています（publish 時のみ）。起動が少し速くなります。
+- アイコン（[app.ico](app.ico)）とアプリマニフェスト（[app.manifest](app.manifest)）は [build.rs](build.rs) が exe に埋め込みます。
+- WebView2 のネイティブローダーは `webview2-com-sys` により **WebView2LoaderStatic** として静的リンクされるため、`WebView2Loader.dll` の同梱は不要です。
+- MSVC の C ランタイムも [.cargo/config.toml](.cargo/config.toml) の `+crt-static` で静的リンクされるため、Visual C++ 再頒布可能パッケージの別途インストールは不要です。
+- リリースプロファイルはサイズ最適化（`opt-level = "s"` / LTO / strip / panic=abort）です。
+
+### 配布用パッケージ作成
+
+`cargo build --release` で生成された `target\release\1620kHz-Windows-App.exe` をそのまま配布します。
 
 ### リリース
 
 [release.ps1](release.ps1) を使うと、バージョン更新から GitHub Release の作成までを 1 コマンドで実行できます。
 
 ```powershell
-.\release.ps1 0.4.0            # VERSION 更新 → publish → commit/tag/push → Release 作成
-.\release.ps1 0.4.0 -DryRun    # ビルドと検証のみ（コミット・タグ・push はしない）
+.\release.ps1 0.5.1			# Cargo.toml 更新 → テスト・ビルド → commit/tag/push → Release 作成
+.\release.ps1 0.5.1 -DryRun	# テスト・ビルド・検証のみ（コミット・タグ・push はしない）
 ```
 
-現在のバージョンは [Form1.cs](Form1.cs) の `VERSION` 定数で管理されており、`release.ps1` が自動で書き換えます。
+ビルド対象の `target\release\1620kHz-Windows-App.exe` が起動中の場合は、ビルド前に自動で終了します。
+
+現在のバージョンは [Cargo.toml](Cargo.toml) の `[package] version` で管理しており、`release.ps1` が自動で書き換えます。アプリ内のバージョン表記・User-Agent・バージョン比較 API はこの値を使います。
+
+### ソース構成
+
+| ファイル | 役割 |
+|---|---|
+| [src/main.rs](src/main.rs) | エントリーポイント、パニックログ出力 |
+| [src/window.rs](src/window.rs) | メインウィンドウ、メッセージループ、トレイ常駐、ホットキー、WebView2 統合 |
+| [src/webview.rs](src/webview.rs) | WebView2 の環境・コントローラー作成、イベント購読、状態注入、ページ内ショートカット |
+| [src/version_dialog.rs](src/version_dialog.rs) | バージョン情報ダイアログ、更新確認、ダウンロード UI |
+| [src/updater.rs](src/updater.rs) | バージョン確認 API、ダウンロード、CP932 の更新バッチ生成・起動（非対応文字は事前検出） |
+| [src/protocol.rs](src/protocol.rs) | サイト連携メッセージ、状態注入スクリプト、バージョン API の解釈 |
+| [src/version.rs](src/version.rs) | バージョン文字列の正規化と比較 |
+| [src/settings.rs](src/settings.rs) | `settings.json` の読み書き |
+| [src/autostart.rs](src/autostart.rs) | HKCU の Run キーによる自動起動 |
+| [src/single_instance.rs](src/single_instance.rs) | 名前付きミューテックスと表示通知イベント |
+| [src/tray.rs](src/tray.rs) | `Shell_NotifyIcon` によるトレイアイコン、メニュー、バルーン |
+| [src/logging.rs](src/logging.rs) | `%TEMP%\1620khz_debug.log` へのログ |
 
 ### サイトとの連携
 
@@ -172,17 +195,15 @@ bin\Release\net10.0-windows\win-x64\publish\
 | `showPopupVersion` | バージョン情報ダイアログを表示 |
 | `applyUpdate:<新しい exe のフルパス>` | 指定された exe に差し替えて再起動 |
 
-アプリ側はページに `window.APP_INFO_WEBVIEW`（`version` / `shortcut` / `autoStart`）を注入し、状態が変わると `appinfochange` イベントを発火します。なお、送信元が `https://highwayradio.cloudfree.jp/` 以外のメッセージは無視されます。
+アプリ側はページに `window.APP_INFO_WEBVIEW`（`version` / `shortcut` / `autoStart`）を注入し、状態が変わると `appinfochange` イベントを発火します。なお、送信元が `https://highwayradio.f5.si/` 以外のメッセージは無視されます。
 
-- 更新確認 API: `GET https://highwayradio.cloudfree.jp/api/web-app/version` → `{ "status": true, "data": "0.4.2" }`
+- 更新確認 API: `GET https://highwayradio.f5.si/api/web-app/version` → `{ "status": true, "data": "0.5.0" }`
 - User-Agent: 通常の User-Agent に ` HighwayRadioApp/<バージョン>` を付加
+- HTTPS の検証には Windows の証明書ストア（native-tls）を使用します。プロキシは環境変数（`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` など）または Windows の手動プロキシ設定（`ProxyEnable` / `ProxyServer`）に対応しています。PAC（自動構成スクリプト）・自動検出・`ProxyOverride` には未対応です。
 
 ## Windows 7 について
 
-Windows 7（および 8 / 8.1）では動作しません。追加のランタイムを入れれば動くというものでもありません。
-
-- アプリは **.NET 10** 製ですが、.NET 6 以降は Windows 7 に対応しておらず、Windows 7 用のランタイム自体が存在しません（[対応 OS](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md)）。
-- 画面表示に使っている **Microsoft Edge WebView2** も、2023 年 1 月のバージョン 109 を最後に Windows 7 のサポートを終了しています（[告知](https://blogs.windows.com/msedgedev/2022/12/09/microsoft-edge-and-webview2-ending-support-for-windows-7-and-windows-8-8-1/)）。本アプリが使用している SDK 1.0.4191.47 はこの対象外です。
+Rust 版でも Windows 7（および 8 / 8.1）では動作しません。画面表示に使っている **Microsoft Edge WebView2** が 2023 年 1 月のバージョン 109 を最後に Windows 7 のサポートを終了しており、本アプリが対象とする OS は Windows 10 バージョン 1709 以降です。
 
 Windows 7 でサイトを見たい場合は、お使いのブラウザで <https://highwayradio.cloudfree.jp/> を開いてください（タスクトレイ常駐やホットキーなどの付加機能は利用できません）。
 
