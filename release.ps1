@@ -149,6 +149,14 @@ try {
 	}
 	Write-Info "git / gh / cargo すべて利用可能、gh 認証済み"
 
+	# リポジトリ名が変更されていても GitHub API が確実に解決できるよう、
+	# リモート URL ではなく gh が返す現在の正式な nameWithOwner を使う。
+	$repoSlug = (& gh repo view --json nameWithOwner -q .nameWithOwner 2>$null | Out-String).Trim()
+	if (-not $repoSlug) {
+		Fail "GitHub リポジトリを特定できませんでした。gh repo view を確認してください。"
+	}
+	Write-Info "リポジトリ: $repoSlug"
+
 	if ($Version -notmatch '^\d+\.\d+\.\d+$') {
 		Fail "バージョンは数字のみの x.y.z 形式で指定してください（例: 0.5.1）。"
 	}
@@ -278,9 +286,6 @@ try {
 
 	# リリースノート
 	if (-not $Notes) {
-		$repoSlug = (& gh repo view --json nameWithOwner -q .nameWithOwner 2>$null)
-		if (-not $repoSlug) { $repoSlug = "sagashi0120/1620kHz_Windows_App" }
-		$repoSlug = $repoSlug.Trim()
 		$prevTag = ""
 		$prev = & git describe --tags --abbrev=0 HEAD 2>$null
 		if ($LASTEXITCODE -eq 0 -and $prev) { $prevTag = $prev.Trim() }
@@ -340,25 +345,25 @@ try {
 	[System.IO.File]::WriteAllText($notesFile, $Notes, $utf8NoBom)
 
 	try {
-		$createArgs = @("release", "create", $tagName, "--title", $tagName, "--draft", "--notes-file", $notesFile)
+		$createArgs = @("release", "create", $tagName, "--repo", $repoSlug, "--title", $tagName, "--draft", "--notes-file", $notesFile)
 		if ($IsPrerelease) { $createArgs += "--prerelease" }
 		& gh @createArgs
 		if ($LASTEXITCODE -ne 0) { throw "gh release create に失敗しました。" }
 
-		& gh release upload $tagName $ExePath --clobber
+		& gh release upload $tagName $ExePath --repo $repoSlug --clobber
 		if ($LASTEXITCODE -ne 0) { throw "gh release upload に失敗しました。" }
 
-		& gh release edit $tagName --draft=false
+		& gh release edit $tagName --repo $repoSlug --draft=false
 		if ($LASTEXITCODE -ne 0) { throw "gh release edit --draft=false に失敗しました。" }
 	} catch {
 		$msg = $_.Exception.Message
 		Write-Host ""
 		Write-Host "[WARN] $msg" -ForegroundColor Yellow
 		Write-Host "コミットとタグ $tagName は push 済みです。リリース作成だけをやり直すには:" -ForegroundColor Yellow
-		Write-Host "  gh release delete $tagName --yes"
-		Write-Host ("  gh release create " + $tagName + " --title " + $tagName + " --prerelease --notes-file " + '"' + $notesFile + '"')
-		Write-Host ("  gh release upload " + $tagName + " " + '"' + $ExePath + '"')
-		Write-Host ("  gh release edit " + $tagName + " --draft=false")
+		Write-Host "  gh release delete $tagName --repo $repoSlug --yes"
+		Write-Host ("  gh release create " + $tagName + " --repo " + $repoSlug + " --title " + $tagName + " --prerelease --notes-file " + '"' + $notesFile + '"')
+		Write-Host ("  gh release upload " + $tagName + " " + '"' + $ExePath + '"' + " --repo " + $repoSlug)
+		Write-Host ("  gh release edit " + $tagName + " --repo " + $repoSlug + " --draft=false")
 		exit 1
 	} finally {
 		Remove-Item -LiteralPath $notesFile -Force -ErrorAction SilentlyContinue
@@ -367,7 +372,7 @@ try {
 	# ---------------------------------------------------------------
 	Write-Step "完了確認"
 	# ---------------------------------------------------------------
-	$json = (& gh release view $tagName --json tagName,isDraft,isPrerelease,url,assets | Out-String)
+	$json = (& gh release view $tagName --repo $repoSlug --json tagName,isDraft,isPrerelease,url,assets | Out-String)
 	$rel = $json | ConvertFrom-Json
 	Write-Info ("URL	  : " + $rel.url)
 	Write-Info ("Pre	  : " + $rel.isPrerelease)
